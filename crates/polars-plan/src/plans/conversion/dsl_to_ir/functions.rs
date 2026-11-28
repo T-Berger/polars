@@ -1134,7 +1134,7 @@ pub(super) fn convert_functions(
                                         && input_breaks.dtype().is_integer()
                                         && supertype == DataType::Float64
                                     {
-                                        integer_breaks_as_f64(&input_breaks, right_closed)
+                                        integer_breaks_as_f64(&input_breaks, right_closed)?
                                     } else {
                                         input_breaks.cast(&supertype)?
                                     }
@@ -1440,7 +1440,7 @@ pub(super) fn convert_functions(
 /// A left-closed bin starts at the first float >= its integer breakpoint.
 /// A right-closed bin ends at the last float <= it.
 #[cfg(feature = "cutqcut")]
-fn integer_breaks_as_f64(breaks: &Series, right_closed: bool) -> Series {
+fn integer_breaks_as_f64(breaks: &Series, right_closed: bool) -> PolarsResult<Series> {
     use std::cmp::Ordering;
 
     use polars_core::prelude::arity::unary_elementwise_values;
@@ -1448,6 +1448,23 @@ fn integer_breaks_as_f64(breaks: &Series, right_closed: bool) -> Series {
     polars_core::with_match_physical_integer_polars_type!(breaks.dtype(), |$T| {
         type I = <$T as PolarsNumericType>::Native;
         let ca: &ChunkedArray<$T> = breaks.as_ref().as_ref();
+        // For ascending breaks, endpoints strictly inside the exact range imply
+        // every break fits. A stray out-of-range interior value still fails the
+        // subsequent ordering check after casting.
+        const EXACT_LIMIT: f64 = (1u64 << f64::MANTISSA_DIGITS) as f64;
+        let in_exact_range = ca.is_empty()
+            || [ca.first(), ca.last()]
+                .into_iter()
+                .flatten()
+                .all(|n| (n as f64).abs() < EXACT_LIMIT);
+        if in_exact_range
+            || ca
+                .data_views()
+                .flatten()
+                .all(|&n| num_traits::cast::<_, I>(n as f64) == Some(n))
+        {
+            return breaks.cast(&DataType::Float64);
+        }
         let bounds: Float64Chunked = unary_elementwise_values(ca, |integer: I| {
             let rounded = integer as f64;
             // Only rounding up past the integer maximum can overflow the cast back.
@@ -1459,7 +1476,7 @@ fn integer_breaks_as_f64(breaks: &Series, right_closed: bool) -> Series {
                 _ => rounded,
             }
         });
-        bounds.into_series()
+        Ok(bounds.into_series())
     })
 }
 
