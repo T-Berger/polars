@@ -1130,7 +1130,14 @@ pub(super) fn convert_functions(
                                         e[0] = ExprIR::new(node, e[0].output_name_inner().clone());
                                     }
 
-                                    input_breaks.cast(&supertype)?
+                                    if input_dtype.is_float()
+                                        && input_breaks.dtype().is_integer()
+                                        && supertype == DataType::Float64
+                                    {
+                                        integer_breaks_as_f64(&input_breaks, right_closed)
+                                    } else {
+                                        input_breaks.cast(&supertype)?
+                                    }
                                 } else {
                                     // Take care to not convert Enum to String.
                                     input_breaks.strict_cast(&input_dtype)?
@@ -1428,6 +1435,32 @@ pub(super) fn convert_functions(
         options,
     };
     Ok((ctx.arena.add(ae_function), output_name))
+}
+
+/// A left-closed bin starts at the first float >= its integer breakpoint.
+/// A right-closed bin ends at the last float <= it.
+#[cfg(feature = "cutqcut")]
+fn integer_breaks_as_f64(breaks: &Series, right_closed: bool) -> Series {
+    use std::cmp::Ordering;
+
+    use polars_core::prelude::arity::unary_elementwise_values;
+
+    polars_core::with_match_physical_integer_polars_type!(breaks.dtype(), |$T| {
+        type I = <$T as PolarsNumericType>::Native;
+        let ca: &ChunkedArray<$T> = breaks.as_ref().as_ref();
+        let bounds: Float64Chunked = unary_elementwise_values(ca, |integer: I| {
+            let rounded = integer as f64;
+            // Only rounding up past the integer maximum can overflow the cast back.
+            let order = num_traits::cast::<_, I>(rounded)
+                .map_or(Ordering::Greater, |back| back.cmp(&integer));
+            match (order, right_closed) {
+                (Ordering::Less, false) => rounded.next_up(),
+                (Ordering::Greater, true) => rounded.next_down(),
+                _ => rounded,
+            }
+        });
+        bounds.into_series()
+    })
 }
 
 /// Errors if two of the struct field names in `names` are equal.
