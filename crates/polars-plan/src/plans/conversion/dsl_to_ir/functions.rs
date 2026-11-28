@@ -1134,7 +1134,8 @@ pub(super) fn convert_functions(
                                         && input_breaks.dtype().is_integer()
                                         && supertype == DataType::Float64
                                     {
-                                        integer_breaks_as_f64(&input_breaks, right_closed)?
+                                        integer_breaks_as_f64(&input_breaks, right_closed)
+                                            .context(name)?
                                     } else {
                                         input_breaks.cast(&supertype)?
                                     }
@@ -1443,6 +1444,7 @@ pub(super) fn convert_functions(
 fn integer_breaks_as_f64(breaks: &Series, right_closed: bool) -> PolarsResult<Series> {
     use std::cmp::Ordering;
 
+    use polars_core::chunked_array::ops::binning::Breaks;
     use polars_core::prelude::arity::unary_elementwise_values;
 
     polars_core::with_match_physical_integer_polars_type!(breaks.dtype(), |$T| {
@@ -1465,6 +1467,8 @@ fn integer_breaks_as_f64(breaks: &Series, right_closed: bool) -> PolarsResult<Se
         {
             return breaks.cast(&DataType::Float64);
         }
+        // Rounding can turn decreasing integer breakpoints into equal floats.
+        Breaks::new(breaks.clone())?;
         let bounds: Float64Chunked = unary_elementwise_values(ca, |integer: I| {
             let rounded = integer as f64;
             // Only rounding up past the integer maximum can overflow the cast back.

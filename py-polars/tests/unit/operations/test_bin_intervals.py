@@ -103,6 +103,20 @@ def test_bin_intervals_large_integer_breakpoint(right_closed: bool) -> None:
     assert result.to_list() == [0, 2]
 
 
+@pytest.mark.parametrize(
+    ("right_closed", "breaks"),
+    [(False, [2**53 + 2, 2**53 + 1]), (True, [2**53 + 3, 2**53 + 2])],
+)
+def test_bin_intervals_decreasing_integer_breakpoints_raise(
+    right_closed: bool, breaks: list[int]
+) -> None:
+    # Each pair rounds to the same Float64 boundary for its closure.
+    lf = pl.LazyFrame({"a": [0.0]})
+    expr = pl.col("a").bin_intervals(breaks, labels=False, right_closed=right_closed)
+    with pytest.raises(ComputeError, match="breakpoints must be non-decreasing"):
+        lf.select(expr).collect_schema()
+
+
 def test_bin_intervals_breakpoints_of_the_input_dtype_do_not_promote() -> None:
     s = pl.Series("a", [1, 2, 3], dtype=pl.Int8)
 
