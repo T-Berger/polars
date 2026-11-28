@@ -1130,7 +1130,15 @@ pub(super) fn convert_functions(
                                         e[0] = ExprIR::new(node, e[0].output_name_inner().clone());
                                     }
 
-                                    input_breaks.cast(&supertype)?
+                                    if input_dtype.is_float()
+                                        && input_breaks.dtype().is_integer()
+                                        && supertype == DataType::Float64
+                                    {
+                                        integer_breaks_as_f64(&input_breaks, right_closed)
+                                            .context(name)?
+                                    } else {
+                                        input_breaks.cast(&supertype)?
+                                    }
                                 } else {
                                     // Take care to not convert Enum to String.
                                     input_breaks.strict_cast(&input_dtype)?
@@ -1428,6 +1436,52 @@ pub(super) fn convert_functions(
         options,
     };
     Ok((ctx.arena.add(ae_function), output_name))
+}
+
+/// A left-closed bin starts at the first float >= its integer breakpoint.
+/// A right-closed bin ends at the last float <= it.
+#[cfg(feature = "cutqcut")]
+fn integer_breaks_as_f64(breaks: &Series, right_closed: bool) -> PolarsResult<Series> {
+    use std::cmp::Ordering;
+
+    use polars_core::chunked_array::ops::binning::Breaks;
+    use polars_core::prelude::arity::unary_elementwise_values;
+
+    polars_core::with_match_physical_integer_polars_type!(breaks.dtype(), |$T| {
+        type I = <$T as PolarsNumericType>::Native;
+        let ca: &ChunkedArray<$T> = breaks.as_ref().as_ref();
+        // For ascending breaks, endpoints strictly inside the exact range imply
+        // every break fits. A stray out-of-range interior value still fails the
+        // subsequent ordering check after casting.
+        const EXACT_LIMIT: f64 = (1u64 << f64::MANTISSA_DIGITS) as f64;
+        let in_exact_range = ca.is_empty()
+            || [ca.first(), ca.last()]
+                .into_iter()
+                .flatten()
+                .all(|n| (n as f64).abs() < EXACT_LIMIT);
+        if in_exact_range
+            || ca
+                .data_views()
+                .flatten()
+                .all(|&n| num_traits::cast::<_, I>(n as f64) == Some(n))
+        {
+            return breaks.cast(&DataType::Float64);
+        }
+        // Rounding can turn decreasing integer breakpoints into equal floats.
+        Breaks::new(breaks.clone())?;
+        let bounds: Float64Chunked = unary_elementwise_values(ca, |integer: I| {
+            let rounded = integer as f64;
+            // Only rounding up past the integer maximum can overflow the cast back.
+            let order = num_traits::cast::<_, I>(rounded)
+                .map_or(Ordering::Greater, |back| back.cmp(&integer));
+            match (order, right_closed) {
+                (Ordering::Less, false) => rounded.next_up(),
+                (Ordering::Greater, true) => rounded.next_down(),
+                _ => rounded,
+            }
+        });
+        Ok(bounds.into_series())
+    })
 }
 
 /// Errors if two of the struct field names in `names` are equal.
